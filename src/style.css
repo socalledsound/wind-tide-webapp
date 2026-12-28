@@ -96,6 +96,35 @@ body {
   background: linear-gradient(135deg, var(--accent), var(--accent-strong));
 }
 
+.btn-live {
+  border-color: rgba(45, 212, 191, 0.35);
+  color: var(--teal);
+}
+
+.btn-live.paused {
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+  display: inline-block;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.btn-live.paused .live-dot {
+  background: var(--text-muted);
+  animation: none;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
 /* Unit toggle */
 .unit-toggle {
   display: inline-flex;

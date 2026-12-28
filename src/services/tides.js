@@ -3,6 +3,7 @@ const STATIONS_URL =
 const DATAGETTER_URL = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter';
 const STATIONS_CACHE_KEY = 'noaa_tide_stations_v1';
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+let memoryStationsCache = null;
 
 /**
  * Haversine distance in kilometers between two lat/lon pairs.
@@ -29,11 +30,16 @@ function formatNoaaDate(date) {
  * Loads all NOAA tide prediction stations, using localStorage cache when fresh.
  */
 export async function getTideStations() {
+  if (memoryStationsCache) {
+    return memoryStationsCache;
+  }
+
   try {
     const cached = localStorage.getItem(STATIONS_CACHE_KEY);
     if (cached) {
       const parsed = JSON.parse(cached);
       if (Date.now() - parsed.savedAt < CACHE_TTL_MS && Array.isArray(parsed.stations)) {
+        memoryStationsCache = parsed.stations;
         return parsed.stations;
       }
     }
@@ -53,6 +59,8 @@ export async function getTideStations() {
     lat: Number(s.lat),
     lng: Number(s.lng),
   }));
+
+  memoryStationsCache = stations;
 
   try {
     localStorage.setItem(

@@ -3,9 +3,15 @@ import {
   SF_BAY_PRESETS,
   checkGeolocationSupport,
   getDevicePosition,
+  watchDevicePosition,
+  clearPositionWatch,
 } from './services/geolocation.js';
 import { fetchWeather, fetchMarine } from './services/weather.js';
-import { findNearestTideStations, fetchTidePredictions } from './services/tides.js';
+import {
+  findNearestTideStations,
+  fetchTidePredictions,
+  haversineKm,
+} from './services/tides.js';
 import {
   formatTemp,
   formatWind,
@@ -18,6 +24,8 @@ import {
 } from './utils/units.js';
 
 const UNIT_STORAGE_KEY = 'sf_bay_unit_system';
+const AUTO_REFRESH_MS = 5000;
+const MOVE_THRESHOLD_KM = 0.05; // 50 meters
 
 const state = {
   unitSystem: localStorage.getItem(UNIT_STORAGE_KEY) || 'imperial',
@@ -31,12 +39,17 @@ const state = {
     source: 'preset', // 'gps' | 'preset'
     accuracy: null,
   },
+  autoRefresh: true,
+  watchId: null,
+  refreshTimer: null,
+  isRefreshing: false,
   loading: false,
   error: null,
   weather: null,
   marine: null,
   stations: [],
   selectedStationId: null,
+  manualStationOverride: false,
   tides: null,
   lastUpdated: null,
 };
@@ -53,10 +66,15 @@ function setUnitSystem(unit) {
   render();
 }
 
-async function loadAllDataForLocation(lat, lon) {
-  state.loading = true;
-  state.error = null;
-  render();
+async function loadAllDataForLocation(lat, lon, { silent = false } = {}) {
+  if (state.isRefreshing) return;
+  state.isRefreshing = true;
+
+  if (!silent) {
+    state.loading = true;
+    state.error = null;
+    render();
+  }
 
   try {
     const [weatherData, marineData, nearestStations] = await Promise.all([
@@ -70,7 +88,10 @@ async function loadAllDataForLocation(lat, lon) {
     state.stations = nearestStations;
 
     if (nearestStations.length > 0) {
-      const stationId = nearestStations[0].id;
+      const keepExisting =
+        state.manualStationOverride &&
+        nearestStations.some((s) => s.id === state.selectedStationId);
+      const stationId = keepExisting ? state.selectedStationId : nearestStations[0].id;
       state.selectedStationId = stationId;
       state.tides = await fetchTidePredictions(stationId);
     } else {
@@ -78,10 +99,12 @@ async function loadAllDataForLocation(lat, lon) {
       state.tides = null;
     }
 
+    state.error = null;
     state.lastUpdated = new Date();
   } catch (err) {
     state.error = err.message || 'Failed to fetch marine and weather data.';
   } finally {
+    state.isRefreshing = false;
     state.loading = false;
     render();
   }
@@ -89,6 +112,7 @@ async function loadAllDataForLocation(lat, lon) {
 
 async function handleStationChange(stationId) {
   state.selectedStationId = stationId;
+  state.manualStationOverride = true;
   state.loading = true;
   render();
   try {
@@ -101,15 +125,74 @@ async function handleStationChange(stationId) {
   }
 }
 
+function startGpsWatch() {
+  clearPositionWatch(state.watchId);
+  state.watchId = watchDevicePosition(
+    (pos) => {
+      const movedKm =
+        state.location.source === 'gps'
+          ? haversineKm(state.location.lat, state.location.lon, pos.lat, pos.lon)
+          : Infinity;
+
+      state.gpsStatus = 'ok';
+      state.gpsMessage = `Device GPS tracking (±${Math.round(pos.accuracy)} m)`;
+      state.location = {
+        lat: pos.lat,
+        lon: pos.lon,
+        label: 'Current GPS Position',
+        source: 'gps',
+        accuracy: pos.accuracy,
+      };
+
+      if (movedKm >= MOVE_THRESHOLD_KM) {
+        state.manualStationOverride = false;
+        loadAllDataForLocation(pos.lat, pos.lon, { silent: true });
+      } else {
+        render();
+      }
+    },
+    (err) => {
+      state.gpsStatus = 'warn';
+      state.gpsMessage = `${err.message} Using ${state.location.label}.`;
+      render();
+    }
+  );
+}
+
+function startAutoRefreshLoop() {
+  if (state.refreshTimer) {
+    clearInterval(state.refreshTimer);
+  }
+  state.refreshTimer = setInterval(() => {
+    if (!state.autoRefresh || document.hidden) return;
+    loadAllDataForLocation(state.location.lat, state.location.lon, { silent: true });
+  }, AUTO_REFRESH_MS);
+}
+
+function toggleAutoRefresh() {
+  state.autoRefresh = !state.autoRefresh;
+  if (state.autoRefresh) {
+    if (state.location.source === 'gps') {
+      startGpsWatch();
+    }
+    loadAllDataForLocation(state.location.lat, state.location.lon, { silent: true });
+  } else {
+    clearPositionWatch(state.watchId);
+    state.watchId = null;
+  }
+  render();
+}
+
 async function requestGpsAndLoad() {
   state.gpsStatus = 'checking';
   state.gpsMessage = 'Requesting device GPS...';
+  state.manualStationOverride = false;
   render();
 
   try {
     const pos = await getDevicePosition();
     state.gpsStatus = 'ok';
-    state.gpsMessage = `Device GPS active (±${Math.round(pos.accuracy)} m)`;
+    state.gpsMessage = `Device GPS tracking (±${Math.round(pos.accuracy)} m)`;
     state.location = {
       lat: pos.lat,
       lon: pos.lon,
@@ -118,6 +201,9 @@ async function requestGpsAndLoad() {
       accuracy: pos.accuracy,
     };
     await loadAllDataForLocation(pos.lat, pos.lon);
+    if (state.autoRefresh) {
+      startGpsWatch();
+    }
   } catch (err) {
     state.gpsStatus = 'warn';
     state.gpsMessage = `${err.message} Using ${state.location.label}.`;
@@ -126,6 +212,9 @@ async function requestGpsAndLoad() {
 }
 
 function selectPreset(preset) {
+  clearPositionWatch(state.watchId);
+  state.watchId = null;
+  state.manualStationOverride = false;
   state.location = {
     lat: preset.lat,
     lon: preset.lon,
@@ -254,6 +343,15 @@ function render() {
           <button id="gps-btn" class="btn btn-primary" type="button">
             ${state.loading ? 'Refreshing...' : 'Use My GPS'}
           </button>
+          <button
+            id="auto-refresh-btn"
+            class="btn btn-live ${state.autoRefresh ? '' : 'paused'}"
+            type="button"
+            title="Toggle automatic 5-second data and GPS updates"
+          >
+            <span class="live-dot"></span>
+            ${state.autoRefresh ? 'Live · 5s' : 'Auto-Update Off'}
+          </button>
           <div class="unit-toggle" role="group" aria-label="Unit system">
             <button id="unit-imperial" type="button" class="${u === 'imperial' ? 'active' : ''}">
               Imperial (°F, mph, ft)
@@ -272,7 +370,7 @@ function render() {
           </span>
           <span class="coords-text">
             <strong>${state.location.label}</strong> (${state.location.lat.toFixed(4)}, ${state.location.lon.toFixed(4)})
-            ${state.lastUpdated ? `· Updated ${state.lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''}
+            ${state.lastUpdated ? `· Updated ${state.lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : ''}
           </span>
         </div>
         <div class="presets-row">
@@ -452,6 +550,7 @@ function render() {
 
   // Bind event listeners
   document.getElementById('gps-btn')?.addEventListener('click', requestGpsAndLoad);
+  document.getElementById('auto-refresh-btn')?.addEventListener('click', toggleAutoRefresh);
   document.getElementById('unit-imperial')?.addEventListener('click', () => setUnitSystem('imperial'));
   document.getElementById('unit-metric')?.addEventListener('click', () => setUnitSystem('metric'));
 
@@ -469,6 +568,7 @@ function render() {
 
 async function init() {
   state.gpsSupport = await checkGeolocationSupport();
+  startAutoRefreshLoop();
   render();
 
   if (!state.gpsSupport.supported) {

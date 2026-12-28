@@ -63,3 +63,44 @@ export function getDevicePosition(options = {}) {
     );
   });
 }
+
+/**
+ * Watches the device's GPS/location continuously as it moves.
+ * Returns the watch ID (or null if unsupported).
+ */
+export function watchDevicePosition(onSuccess, onError, options = {}) {
+  if (!('geolocation' in navigator)) {
+    return null;
+  }
+
+  return navigator.geolocation.watchPosition(
+    (pos) => {
+      onSuccess({
+        lat: pos.coords.latitude,
+        lon: pos.coords.longitude,
+        accuracy: pos.coords.accuracy,
+        timestamp: pos.timestamp,
+      });
+    },
+    (err) => {
+      const messages = {
+        1: 'Location permission was denied.',
+        2: 'Location information is unavailable on this device.',
+        3: 'Location request timed out.',
+      };
+      onError(new Error(messages[err.code] || err.message || 'Unable to track location.'));
+    },
+    {
+      enableHighAccuracy: true,
+      timeout: 10000,
+      maximumAge: 5000,
+      ...options,
+    }
+  );
+}
+
+export function clearPositionWatch(watchId) {
+  if (watchId !== null && watchId !== undefined && 'geolocation' in navigator) {
+    navigator.geolocation.clearWatch(watchId);
+  }
+}
